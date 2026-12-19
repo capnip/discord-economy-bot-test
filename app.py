@@ -550,29 +550,42 @@ def health():
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+class EconomyBot(commands.Bot):
+    async def setup_hook(self):
+        # All @bot.tree.command decorators have run before bot.run() starts.
+        # Sync here so command registration does not depend on on_ready firing.
+        try:
+            synced = await self.tree.sync()
+            print(f"\n[COMMAND SYNC] Synced {len(synced)} global slash commands.", flush=True)
+            print("[COMMAND SYNC] Commands: " + ", ".join(c.name for c in self.tree.get_commands()), flush=True)
+        except Exception as exc:
+            print(f"[COMMAND SYNC ERROR] {type(exc).__name__}: {exc}", flush=True)
+
+
+bot = EconomyBot(command_prefix="!", intents=intents)
 
 
 async def update_bot_status():
-    server_count = len(bot.guilds)
-    label = "server" if server_count == 1 else "servers"
-    await bot.change_presence(
-        activity=discord.Activity(
-            type=discord.ActivityType.watching,
-            name=f"{server_count} {label} | /help"
+    try:
+        server_count = len(bot.guilds)
+        label = "server" if server_count == 1 else "servers"
+        await bot.change_presence(
+            activity=discord.Activity(
+                type=discord.ActivityType.watching,
+                name=f"{server_count} {label} | /help"
+            )
         )
-    )
+    except Exception as exc:
+        print(f"[STATUS ERROR] {type(exc).__name__}: {exc}", flush=True)
 
 
 @bot.event
 async def on_ready():
-    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+    print(f"[DISCORD READY] Logged in as {bot.user} (ID: {bot.user.id})", flush=True)
+    print(f"[DISCORD READY] Connected to {len(bot.guilds)} servers.", flush=True)
     await update_bot_status()
-    try:
-        synced = await bot.tree.sync()
-        print(f"Synced {len(synced)} global application commands.")
-    except Exception as exc:
-        print(f"Failed to sync commands: {exc}")
 
 
 @bot.event
@@ -590,22 +603,19 @@ async def remove_commands(ctx: commands.Context):
     if not is_owner(ctx.author.id):
         return
 
-    # Remove server-specific commands from the server where this was run.
     if ctx.guild is not None:
+        # Clear only this server's overrides; do not temporarily delete global commands.
         bot.tree.clear_commands(guild=ctx.guild)
         await bot.tree.sync(guild=ctx.guild)
 
-    # Clear remote global commands, then restore and sync the active local tree.
-    global_cmds = list(bot.tree.get_commands())
-    bot.tree.clear_commands(guild=None)
-    await bot.tree.sync()
-    for command in global_cmds:
-        bot.tree.add_command(command)
-    synced = await bot.tree.sync()
-    await ctx.send(
-        f"🗑️ Cleared server-specific commands and re-synced "
-        f"{len(synced)} active global commands. Refresh Discord to see the updated list."
-    )
+    try:
+        synced = await bot.tree.sync()
+        await ctx.send(
+            f"🧹 Removed this server's old command overrides and confirmed "
+            f"{len(synced)} current global commands. Refresh Discord."
+        )
+    except Exception as exc:
+        await ctx.send(f"❌ Command sync failed: {type(exc).__name__}: {exc}")
 
 
 @bot.tree.command(name="help", description="Show all available bot commands")
@@ -639,9 +649,16 @@ async def sync_commands(ctx: commands.Context):
         await ctx.send("Run this command inside a server.")
         return
 
-    bot.tree.copy_global_to(guild=ctx.guild)
-    synced = await bot.tree.sync(guild=ctx.guild)
-    await ctx.send(f"⚡ Synced {len(synced)} application commands to this server!")
+    try:
+        # Guild sync makes new commands appear immediately in this server.
+        bot.tree.copy_global_to(guild=ctx.guild)
+        synced = await bot.tree.sync(guild=ctx.guild)
+        await ctx.send(
+            f"⚡ Synced {len(synced)} slash commands to **{ctx.guild.name}**. "
+            "Refresh Discord (Ctrl+R) if the list does not update."
+        )
+    except Exception as exc:
+        await ctx.send(f"❌ Command sync failed: {type(exc).__name__}: {exc}")
 
 
 @bot.tree.command(name="fish", description="Cast your line and catch a fish (1 min cooldown)")
@@ -1156,7 +1173,7 @@ async def rpg(interaction: discord.Interaction):
 
 def run_flask():
     port = int(os.environ.get("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port, use_reloader=False)
+    app.run(host="0.0.0.0", port=port, use_reloader=False, threaded=True)
 
 
 if __name__ == "__main__":
