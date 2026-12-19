@@ -576,6 +576,83 @@ async def sync_commands(ctx: commands.Context):
     await ctx.send(f"⚡ Synced {len(synced)} application commands to this server!")
 
 
+@bot.command(name="remove", aliases=["remvoe"])
+async def remove_commands(ctx: commands.Context):
+    if not is_owner(ctx.author.id):
+        return
+
+    if ctx.guild is not None:
+        bot.tree.clear_commands(guild=ctx.guild)
+        await bot.tree.sync(guild=ctx.guild)
+
+    global_cmds = list(bot.tree.get_commands())
+
+    bot.tree.clear_commands(guild=None)
+    await bot.tree.sync()
+
+    for cmd in global_cmds:
+        bot.tree.add_command(cmd)
+
+    synced = await bot.tree.sync()
+
+    await ctx.send(
+        f"🗑️ Cleared old commands and re-synced "
+        f"{len(synced)} active commands! "
+        "Refresh Discord (`Ctrl+R` or restart app) "
+        "to see the updated list."
+    )
+
+@bot.tree.command(name="help", description="View all available bot commands")
+async def help_command(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="📖 Bot Commands",
+        description="Here are all the commands you can use:",
+        color=0x5865F2
+    )
+    embed.add_field(
+        name="💰 Economy & Banking",
+        value=(
+            "/bal [member] — Check wallet, bank, and net worth\n"
+            "/lb — View the richest members leaderboard\n"
+            "/work — Work your current job for coins\n"
+            "/job <role> — Choose a job (Beggar, Gamer, Developer)\n"
+            "/deposit <amount> — Deposit coins into your bank\n"
+            "/withdraw <amount> — Withdraw coins from your bank"
+        ),
+        inline=False
+    )
+    embed.add_field(
+        name="🏪 Shop, Food & Garage",
+        value=(
+            "/shop — Browse cars, food, and items\n"
+            "/buy <item_name> — Buy an item from the shop\n"
+            "/inventory — View your owned items, food, and fish\n"
+            "/garage — Swipe through your owned cars and stats\n"
+            "/eat <food_name> — Eat a food item from your inventory"
+        ),
+        inline=False
+    )
+    embed.add_field(
+        name="🎣 Games",
+        value=(
+            "/fish — Catch a fish\n"
+            "/sellfish — Sell all caught fish\n"
+            "/rpg — RPG adventure (coming soon)"
+        ),
+        inline=False
+    )
+    embed.add_field(
+        name="🛡️ Admin & Owner",
+        value=(
+            "/addmoney <member> <amount> — Add coins to a user\n"
+            "!sync — Sync slash commands to this server\n"
+            "!remove — Clear old cached slash commands"
+        ),
+        inline=False
+    )
+    await interaction.response.send_message(embed=embed)
+
+
 @bot.tree.command(name="fish", description="Cast your line and catch a fish (1 min cooldown)")
 async def fish(interaction: discord.Interaction):
     user_id = interaction.user.id
@@ -721,15 +798,25 @@ async def balance(interaction: discord.Interaction, member: discord.Member | Non
     await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="lb", description="Show the leaderboard with the richest members")
+@bot.tree.command(
+    name="lb",
+    description="Weist de Leaderboard mat de räichste Memberen op dësem Server op"
+)
 async def lb(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "❌ Dëse Command funktionéiert nëmmen an engem Server.",
+            ephemeral=True
+        )
+        return
+
     await interaction.response.defer()
     result = await asyncio.to_thread(
         lambda: supabase.table("users").select("user_id, wallet, bank").execute()
     )
-
     users = result.data or []
     leaderboard_data = []
+
     for user_row in users:
         raw_uid = str(user_row.get("user_id") or "").strip()
         if not raw_uid.isdigit():
@@ -737,43 +824,34 @@ async def lb(interaction: discord.Interaction):
         uid = int(raw_uid)
         if is_owner(uid):
             continue
+
+        member_obj = interaction.guild.get_member(uid)
+        if not member_obj:
+            try:
+                member_obj = await interaction.guild.fetch_member(uid)
+            except (discord.NotFound, discord.HTTPException):
+                continue
+
         total = int(user_row.get("wallet") or 0) + int(user_row.get("bank") or 0)
-        leaderboard_data.append((uid, total))
+        leaderboard_data.append((member_obj.display_name, total))
 
     leaderboard_data.sort(key=lambda row: row[1], reverse=True)
     top_users = leaderboard_data[:10]
+
     if not top_users:
-        await interaction.followup.send("📉 No members found on the leaderboard.")
+        await interaction.followup.send(
+            "📉 Nach keng Memberen op dësem Server um Leaderboard fonnt."
+        )
         return
 
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     lines = []
-    for position, (uid, total) in enumerate(top_users, start=1):
-        name = None
-        if interaction.guild:
-            member_obj = interaction.guild.get_member(uid)
-            if not member_obj:
-                try:
-                    member_obj = await interaction.guild.fetch_member(uid)
-                except (discord.NotFound, discord.HTTPException):
-                    member_obj = None
-            if member_obj:
-                name = member_obj.display_name
-
-        if not name:
-            user_obj = bot.get_user(uid)
-            if not user_obj:
-                try:
-                    user_obj = await bot.fetch_user(uid)
-                except (discord.NotFound, discord.HTTPException):
-                    user_obj = None
-            name = user_obj.display_name if user_obj else f"User ({uid})"
-
+    for position, (name, total) in enumerate(top_users, start=1):
         rank_badge = medals.get(position, f"#{position}")
         lines.append(f"{rank_badge} **{name}** — {total:,} coins")
 
     embed = discord.Embed(
-        title="🏆 Richest Members (Leaderboard)",
+        title=f"🏆 Déi räichste Memberen — {interaction.guild.name}",
         description="\n".join(lines),
         color=0xF1C40F
     )
