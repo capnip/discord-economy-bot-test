@@ -553,14 +553,82 @@ intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
+async def update_bot_status():
+    server_count = len(bot.guilds)
+    label = "server" if server_count == 1 else "servers"
+    await bot.change_presence(
+        activity=discord.Activity(
+            type=discord.ActivityType.watching,
+            name=f"{server_count} {label} | /help"
+        )
+    )
+
+
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+    await update_bot_status()
     try:
         synced = await bot.tree.sync()
         print(f"Synced {len(synced)} global application commands.")
     except Exception as exc:
         print(f"Failed to sync commands: {exc}")
+
+
+@bot.event
+async def on_guild_join(guild):
+    await update_bot_status()
+
+
+@bot.event
+async def on_guild_remove(guild):
+    await update_bot_status()
+
+
+@bot.command(name="remove", aliases=["remvoe"])
+async def remove_commands(ctx: commands.Context):
+    if not is_owner(ctx.author.id):
+        return
+
+    # Remove server-specific commands from the server where this was run.
+    if ctx.guild is not None:
+        bot.tree.clear_commands(guild=ctx.guild)
+        await bot.tree.sync(guild=ctx.guild)
+
+    # Clear remote global commands, then restore and sync the active local tree.
+    global_cmds = list(bot.tree.get_commands())
+    bot.tree.clear_commands(guild=None)
+    await bot.tree.sync()
+    for command in global_cmds:
+        bot.tree.add_command(command)
+    synced = await bot.tree.sync()
+    await ctx.send(
+        f"🗑️ Cleared server-specific commands and re-synced "
+        f"{len(synced)} active global commands. Refresh Discord to see the updated list."
+    )
+
+
+@bot.tree.command(name="help", description="Show all available bot commands")
+async def help_command(interaction: discord.Interaction):
+    slash_commands = sorted(bot.tree.get_commands(), key=lambda command: command.name)
+    prefix_commands = sorted(bot.commands, key=lambda command: command.name)
+
+    slash_lines = [f"`/{command.name}` — {command.description or 'No description'}" for command in slash_commands]
+    prefix_lines = [f"`!{command.name}`" for command in prefix_commands]
+
+    embed = discord.Embed(title="📖 Bot Help & Commands", color=0x5865F2)
+    embed.add_field(
+        name="Slash Commands",
+        value="\n".join(slash_lines)[:1024] or "No slash commands registered.",
+        inline=False
+    )
+    embed.add_field(
+        name="Prefix Commands",
+        value="\n".join(prefix_lines)[:1024] or "No prefix commands registered.",
+        inline=False
+    )
+    embed.set_footer(text=f"Serving {len(bot.guilds)} servers")
+    await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 @bot.command(name="sync")
@@ -574,83 +642,6 @@ async def sync_commands(ctx: commands.Context):
     bot.tree.copy_global_to(guild=ctx.guild)
     synced = await bot.tree.sync(guild=ctx.guild)
     await ctx.send(f"⚡ Synced {len(synced)} application commands to this server!")
-
-
-@bot.command(name="remove", aliases=["remvoe"])
-async def remove_commands(ctx: commands.Context):
-    if not is_owner(ctx.author.id):
-        return
-
-    if ctx.guild is not None:
-        bot.tree.clear_commands(guild=ctx.guild)
-        await bot.tree.sync(guild=ctx.guild)
-
-    global_cmds = list(bot.tree.get_commands())
-
-    bot.tree.clear_commands(guild=None)
-    await bot.tree.sync()
-
-    for cmd in global_cmds:
-        bot.tree.add_command(cmd)
-
-    synced = await bot.tree.sync()
-
-    await ctx.send(
-        f"🗑️ Cleared old commands and re-synced "
-        f"{len(synced)} active commands! "
-        "Refresh Discord (`Ctrl+R` or restart app) "
-        "to see the updated list."
-    )
-
-@bot.tree.command(name="help", description="View all available bot commands")
-async def help_command(interaction: discord.Interaction):
-    embed = discord.Embed(
-        title="📖 Bot Commands",
-        description="Here are all the commands you can use:",
-        color=0x5865F2
-    )
-    embed.add_field(
-        name="💰 Economy & Banking",
-        value=(
-            "/bal [member] — Check wallet, bank, and net worth\n"
-            "/lb — View the richest members leaderboard\n"
-            "/work — Work your current job for coins\n"
-            "/job <role> — Choose a job (Beggar, Gamer, Developer)\n"
-            "/deposit <amount> — Deposit coins into your bank\n"
-            "/withdraw <amount> — Withdraw coins from your bank"
-        ),
-        inline=False
-    )
-    embed.add_field(
-        name="🏪 Shop, Food & Garage",
-        value=(
-            "/shop — Browse cars, food, and items\n"
-            "/buy <item_name> — Buy an item from the shop\n"
-            "/inventory — View your owned items, food, and fish\n"
-            "/garage — Swipe through your owned cars and stats\n"
-            "/eat <food_name> — Eat a food item from your inventory"
-        ),
-        inline=False
-    )
-    embed.add_field(
-        name="🎣 Games",
-        value=(
-            "/fish — Catch a fish\n"
-            "/sellfish — Sell all caught fish\n"
-            "/rpg — RPG adventure (coming soon)"
-        ),
-        inline=False
-    )
-    embed.add_field(
-        name="🛡️ Admin & Owner",
-        value=(
-            "/addmoney <member> <amount> — Add coins to a user\n"
-            "!sync — Sync slash commands to this server\n"
-            "!remove — Clear old cached slash commands"
-        ),
-        inline=False
-    )
-    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="fish", description="Cast your line and catch a fish (1 min cooldown)")
@@ -798,15 +789,11 @@ async def balance(interaction: discord.Interaction, member: discord.Member | Non
     await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(
-    name="lb",
-    description="Weist de Leaderboard mat de räichste Memberen op dësem Server op"
-)
+@bot.tree.command(name="lb", description="Show the richest members on this server")
 async def lb(interaction: discord.Interaction):
     if interaction.guild is None:
         await interaction.response.send_message(
-            "❌ Dëse Command funktionéiert nëmmen an engem Server.",
-            ephemeral=True
+            "❌ This command only works inside a server.", ephemeral=True
         )
         return
 
@@ -826,7 +813,7 @@ async def lb(interaction: discord.Interaction):
             continue
 
         member_obj = interaction.guild.get_member(uid)
-        if not member_obj:
+        if member_obj is None:
             try:
                 member_obj = await interaction.guild.fetch_member(uid)
             except (discord.NotFound, discord.HTTPException):
@@ -837,11 +824,8 @@ async def lb(interaction: discord.Interaction):
 
     leaderboard_data.sort(key=lambda row: row[1], reverse=True)
     top_users = leaderboard_data[:10]
-
     if not top_users:
-        await interaction.followup.send(
-            "📉 Nach keng Memberen op dësem Server um Leaderboard fonnt."
-        )
+        await interaction.followup.send("📉 No server members found on the leaderboard.")
         return
 
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
@@ -851,7 +835,7 @@ async def lb(interaction: discord.Interaction):
         lines.append(f"{rank_badge} **{name}** — {total:,} coins")
 
     embed = discord.Embed(
-        title=f"🏆 Déi räichste Memberen — {interaction.guild.name}",
+        title=f"🏆 Richest Members — {interaction.guild.name}",
         description="\n".join(lines),
         color=0xF1C40F
     )
@@ -1091,12 +1075,42 @@ async def addmoney(
     )
 
 
-@bot.tree.command(name="rpg", description="RPG Command")
+RPG_COOLDOWNS = {}
+
+
+@bot.tree.command(name="rpg", description="Explore the world and earn a random RPG reward")
 async def rpg(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        "🧭 RPG features are not available yet.",
-        ephemeral=True
+    user_id = interaction.user.id
+    now = time.time()
+    cooldown = 300
+    last_used = RPG_COOLDOWNS.get(user_id, 0)
+    if not is_owner(user_id) and now - last_used < cooldown:
+        remaining = int(cooldown - (now - last_used))
+        await interaction.response.send_message(
+            f"⏳ Your next adventure is not ready yet. Try again in {remaining}s.",
+            ephemeral=True
+        )
+        return
+
+    RPG_COOLDOWNS[user_id] = now
+    adventures = [
+        ("🌲 Forest Trail", "You explored a quiet forest trail and found a small pouch.", 40, 90),
+        ("🏛️ Ancient Ruins", "You explored some old ruins and discovered a hidden reward.", 70, 140),
+        ("🏝️ Sunny Island", "You visited a sunny island and collected a useful treasure.", 50, 120),
+        ("⛰️ Mountain Path", "You completed a mountain hike and found a reward at the summit.", 60, 130),
+    ]
+    place, story, minimum, maximum = random.choice(adventures)
+    reward = random.randint(minimum, maximum)
+    await interaction.response.defer()
+    await asyncio.to_thread(update_balance, user_id, reward, 0)
+
+    embed = discord.Embed(
+        title=f"🧭 RPG Adventure: {place}",
+        description=f"{story}\n\n💰 You earned **{reward:,} coins**!",
+        color=0x2ECC71
     )
+    embed.set_footer(text="Adventure cooldown: 5 minutes")
+    await interaction.followup.send(embed=embed)
 
 
 def run_flask():
