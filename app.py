@@ -976,18 +976,59 @@ async def shop(interaction: discord.Interaction):
         await interaction.followup.send("🏪 The shop is currently empty.", ephemeral=True)
         return
 
-    lines = []
-    for item in items:
-        key = item["name"].strip().lower()
-        icon = FOOD_CATALOG[key]["emoji"] if key in FOOD_CATALOG else "🏎️"
-        lines.append(f"{icon} {item['name']} — {int(item['price']):,} coins")
+    # Match the compact dealership layout: each item has its own price and buy hint.
+    sections = []
+    for item in sorted(items, key=lambda row: row.get("name", "").lower()):
+        name = str(item.get("name") or "Unknown item").strip()
+        key = name.lower()
+        price = int(item.get("price") or 0)
 
-    embed = discord.Embed(
-        title="🏪 Shop",
-        description="\n".join(lines),
-        color=0xE67E22
-    )
-    await interaction.followup.send(embed=embed)
+        if key in FOOD_CATALOG:
+            sections.append(
+                f"**{name}** — {price:,} coins\n"
+                "Use `/buy` to purchase this item."
+            )
+        elif key in FISH_NAMES:
+            sections.append(
+                f"**{name}** — {price:,} coins\n"
+                "Use `/buy` to purchase this item."
+            )
+        else:
+            car = get_car_specs(name, price)
+            if car:
+                sections.append(
+                    f"**{name}** — {price:,} coins\n"
+                    f"[{car['rarity']}] {car['top_speed']} KM/H | {car['hp']} HP. "
+                    "Use `/buy` to purchase this car."
+                )
+            else:
+                sections.append(
+                    f"**{name}** — {price:,} coins\n"
+                    "Use `/buy` to purchase this item."
+                )
+
+    # Discord embed descriptions have a 4,096-character limit.
+    pages = []
+    current = ""
+    for section in sections:
+        candidate = section if not current else current + "\n\n" + section
+        if len(candidate) > 3900:
+            pages.append(current)
+            current = section
+        else:
+            current = candidate
+    if current:
+        pages.append(current)
+
+    for page_number, description in enumerate(pages, start=1):
+        embed = discord.Embed(
+            title="🛒 Item & Car Dealership",
+            description=description,
+            color=0x2ECC71
+        )
+        if len(pages) > 1:
+            embed.set_footer(text=f"Page {page_number}/{len(pages)} • Use /buy to purchase")
+        await interaction.followup.send(embed=embed)
 
 
 @bot.tree.command(name="buy", description="Buy an item from the shop")
