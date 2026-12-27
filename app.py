@@ -639,7 +639,7 @@ class EconomyBot(commands.Bot):
             removed = 0
 
             for command in remote_commands:
-                if command.type == discord.AppCommandType.primary_entry_point:
+                if getattr(discord.AppCommandType, "primary_entry_point", None) is not None and command.type == getattr(discord.AppCommandType, "primary_entry_point"):
                     print("[COMMAND CLEANUP] Activity Entry Point preserved.", flush=True)
                     continue
                 if command.name not in local_names:
@@ -726,9 +726,48 @@ async def on_message(message):
             else:
                 async with message.channel.typing():
                     try:
+                        # Discover models available to this API key. This avoids
+                        # hard-coding a model that may no longer be available.
+                        models_url = (
+                            "https://generativelanguage.googleapis.com/v1beta/models"
+                        )
+                        models_response = await asyncio.to_thread(
+                            requests.get,
+                            models_url,
+                            params={"key": GEMINI_API_KEY},
+                            timeout=30,
+                        )
+                        print(
+                            f"[GEMINI] Model-list HTTP {models_response.status_code}",
+                            flush=True,
+                        )
+                        models_response.raise_for_status()
+                        models_data = models_response.json()
+                        available_models = [
+                            model for model in models_data.get("models", [])
+                            if "generateContent" in model.get(
+                                "supportedGenerationMethods", []
+                            )
+                        ]
+
+                        # Prefer Flash models, but accept another supported
+                        # generateContent model if no Flash model is listed.
+                        available_models.sort(
+                            key=lambda model: (
+                                "flash" not in model.get("name", "").lower(),
+                                model.get("name", ""),
+                            )
+                        )
+                        if not available_models:
+                            raise RuntimeError(
+                                "This Gemini API key has no models supporting "
+                                "generateContent. Check the key and API access."
+                            )
+
+                        model_name = available_models[0]["name"]
                         url = (
                             "https://generativelanguage.googleapis.com/v1beta/"
-                            f"models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+                            f"{model_name}:generateContent"
                         )
                         payload = {
                             "contents": [{"parts": [{"text": prompt}]}]
@@ -736,12 +775,13 @@ async def on_message(message):
                         response = await asyncio.to_thread(
                             requests.post,
                             url,
+                            params={"key": GEMINI_API_KEY},
                             json=payload,
-                            timeout=30,
+                            timeout=45,
                         )
                         print(
-                            f"[GEMINI] HTTP {response.status_code}: "
-                            f"{response.text[:500]}",
+                            f"[GEMINI] Model={model_name}; HTTP "
+                            f"{response.status_code}: {response.text[:500]}",
                             flush=True,
                         )
                         response.raise_for_status()
@@ -773,7 +813,7 @@ async def on_message(message):
                             flush=True,
                         )
                         await message.reply(
-                            f"The AI service returned an error (HTTP {status}). Check the Render logs and Gemini API key."
+                            f"The AI service returned an error (HTTP {status}). Check the Gemini API key, API access, and the [GEMINI] details in Render logs."
                         )
                     except Exception as exc:
                         print(
@@ -805,7 +845,7 @@ async def remove_commands(ctx):
         removed_global = 0
 
         for command in remote_commands:
-            if command.type == discord.AppCommandType.primary_entry_point:
+            if getattr(discord.AppCommandType, "primary_entry_point", None) is not None and command.type == getattr(discord.AppCommandType, "primary_entry_point"):
                 continue
             if command.name not in local_names:
                 await bot.http.delete_global_command(bot.application_id, command.id)
