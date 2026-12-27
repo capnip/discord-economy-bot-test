@@ -702,42 +702,87 @@ async def on_message(message):
     is_dm = message.guild is None
     is_mentioned = bot.user is not None and bot.user in message.mentions
 
-    if (is_dm or is_mentioned) and GEMINI_API_KEY:
-        prompt = (
-            message.content
-            .replace(f"<@{bot.user.id}>", "")
-            .replace(f"<@!{bot.user.id}>", "")
-            .strip()
-        )
-        if prompt:
-            async with message.channel.typing():
-                try:
-                    url = (
-                        "https://generativelanguage.googleapis.com/v1beta/"
-                        f"models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-                    )
-                    payload = {"contents": [{"parts": [{"text": prompt}]}]}
-                    response = await asyncio.to_thread(
-                        requests.post,
-                        url,
-                        json=payload,
-                        timeout=20,
-                    )
-                    response.raise_for_status()
-                    data = response.json()
-                    reply = (
-                        data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "Sorry, I could not generate a reply.")
-                    )
-                    if len(reply) > 2000:
-                        await message.reply(reply[:1997] + "...")
-                    else:
-                        await message.reply(reply)
-                except Exception as exc:
-                    print(f"[GEMINI ERROR] {type(exc).__name__}: {exc}", flush=True)
-                    await message.reply("Something went wrong connecting to the AI.")
+    print(
+        f"[CHAT] Received message from {message.author} "
+        f"(DM={is_dm}, mentioned={is_mentioned})",
+        flush=True,
+    )
+
+    if is_dm or is_mentioned:
+        if not GEMINI_API_KEY:
+            print("[GEMINI ERROR] GEMINI_API_KEY is not configured.", flush=True)
+            await message.reply(
+                "AI chat is not configured yet. The bot owner needs to add GEMINI_API_KEY in Render."
+            )
+        else:
+            prompt = message.content
+            if bot.user is not None:
+                prompt = prompt.replace(f"<@{bot.user.id}>", "")
+                prompt = prompt.replace(f"<@!{bot.user.id}>", "")
+            prompt = prompt.strip()
+
+            if not prompt:
+                await message.reply("Hello! What would you like to talk about?")
+            else:
+                async with message.channel.typing():
+                    try:
+                        url = (
+                            "https://generativelanguage.googleapis.com/v1beta/"
+                            f"models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+                        )
+                        payload = {
+                            "contents": [{"parts": [{"text": prompt}]}]
+                        }
+                        response = await asyncio.to_thread(
+                            requests.post,
+                            url,
+                            json=payload,
+                            timeout=30,
+                        )
+                        print(
+                            f"[GEMINI] HTTP {response.status_code}: "
+                            f"{response.text[:500]}",
+                            flush=True,
+                        )
+                        response.raise_for_status()
+                        data = response.json()
+                        candidates = data.get("candidates") or []
+                        reply = ""
+                        if candidates:
+                            parts = candidates[0].get("content", {}).get("parts", [])
+                            reply = "\n".join(
+                                part.get("text", "")
+                                for part in parts
+                                if part.get("text")
+                            ).strip()
+
+                        if not reply:
+                            print(f"[GEMINI ERROR] Empty response: {data}", flush=True)
+                            await message.reply(
+                                "The AI did not return a reply. Please try again."
+                            )
+                        else:
+                            # Discord messages have a 2000-character limit.
+                            for offset in range(0, len(reply), 1900):
+                                await message.reply(reply[offset:offset + 1900])
+                    except requests.HTTPError as exc:
+                        status = exc.response.status_code if exc.response is not None else "unknown"
+                        body = exc.response.text[:500] if exc.response is not None else str(exc)
+                        print(
+                            f"[GEMINI HTTP ERROR] status={status}; body={body}",
+                            flush=True,
+                        )
+                        await message.reply(
+                            f"The AI service returned an error (HTTP {status}). Check the Render logs and Gemini API key."
+                        )
+                    except Exception as exc:
+                        print(
+                            f"[GEMINI ERROR] {type(exc).__name__}: {exc}",
+                            flush=True,
+                        )
+                        await message.reply(
+                            "I received your message, but the AI connection failed. Check the Render logs."
+                        )
 
     await bot.process_commands(message)
 
